@@ -1,0 +1,60 @@
+name: Build for iPhone Duo
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'build.py'
+      - '.github/workflows/duo.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [device, simulator]
+    runs-on: xcode-27
+    timeout-minutes: 55
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "3"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: twobirdsfly/Hentai-Park
+          ref: b3cc1b9f44f727bf865e84e2d9e7f53eaaf895aa
+          path: upstream
+          persist-credentials: false
+      - name: Verify Xcode and SDK
+        run: |
+          xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.2
+          df -h .
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: upstream/clients/web/.nvmrc
+          package-manager-cache: false
+      - name: Prepare locked dependencies
+        working-directory: upstream
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          npm install --global pnpm@10.33.2
+          pnpm --dir clients/web install --frozen-lockfile
+      - name: Build and verify ${{ matrix.target }}
+        working-directory: upstream
+        run: python3 -u ../build.py "${{ matrix.target }}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: matrix.target == 'device'
+        with:
+          name: HentaiPark-Duo-0.17.5
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
