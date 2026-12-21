@@ -116,6 +116,32 @@ def device():
     print(ipa.name, ipa.stat().st_size, digest, flush=True)
 
 
+def display_stats(command, udid):
+    # The available display IDs depend on the model and runtime.
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder) / "display.png"
+            code, status = command("io", udid, "screenshot", str(image), timeout=120, strict=False)
+            if code == 0:
+                displays = [None]
+            else:
+                displays = sorted(set(re.findall(r"--display=(\d+)\s", status)))
+                if not displays:
+                    print("No simulator display found", flush=True)
+                    return
+            for display in displays:
+                try:
+                    if display is not None:
+                        image = Path(folder) / f"display-{display}.png"
+                        command("io", udid, "screenshot", f"--display={display}", str(image), timeout=120)
+                    print("Display", display or "default", flush=True)
+                    run("swift", ROOT.parent / "display.swift", image, timeout=120)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    print("Display statistics unavailable", display, exc, flush=True)
+    except subprocess.TimeoutExpired as exc:
+        print("Display enumeration timeout", exc, flush=True)
+
+
 def simulator():
     derived = ROOT / "test/simulator"
     run("xcodebuild", "-project", "clients/apple/Park.xcodeproj", "-scheme", "HentaiPark",
@@ -167,7 +193,7 @@ def simulator():
                             continue
                         print("Checking simulator readiness through install.", flush=True)
                     command("install", udid, str(app), timeout=230)
-                    command("get_app_container", udid, BUNDLE, "app", timeout=30)
+                    command("get_app_container", udid, BUNDLE, "app", timeout=180)
                     break
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
                     print("Simulator not ready", exc, flush=True)
@@ -190,13 +216,7 @@ def simulator():
                 print(f"iPhone Duo launch {attempt} OK, pid {pid}", flush=True)
             # Collect only aggregate display measurements on the disposable runner.
             # No screen image is printed or uploaded. This is a diagnostic, not a UI test.
-            try:
-                with tempfile.TemporaryDirectory() as folder:
-                    image = Path(folder) / "display.png"
-                    command("io", udid, "screenshot", str(image), timeout=120)
-                    run("swift", ROOT.parent / "display.swift", image, timeout=120)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-                print("Display statistics unavailable", exc, flush=True)
+            display_stats(command, udid)
             return
         finally:
             stop(udid)
