@@ -174,17 +174,29 @@ def simulator():
                     stop(udid)
             else:
                 continue
+            previous_pid = None
             for attempt in (1, 2):
-                _, answer = command("launch", udid, BUNDLE, timeout=240)
+                flags = ["--terminate-running-process"] if attempt == 2 else []
+                _, answer = command("launch", *flags, udid, BUNDLE, timeout=300)
                 found = re.search(re.escape(BUNDLE) + r":\s+(\d+)", answer)
                 check(found, "Launch did not return an app PID")
                 pid = int(found[1])
+                check(pid != previous_pid, "Relaunch reused the previous process")
+                previous_pid = pid
                 time.sleep(16)
                 run("kill", "-0", str(pid))
                 process = output("ps", "-p", str(pid), "-o", "comm=")
                 check("HentaiPark" in process, "Expected HentaiPark process")
                 print(f"iPhone Duo launch {attempt} OK, pid {pid}", flush=True)
-                command("terminate", udid, BUNDLE, timeout=40)
+            # Collect only aggregate display measurements on the disposable runner.
+            # No screen image is printed or uploaded. This is a diagnostic, not a UI test.
+            try:
+                with tempfile.TemporaryDirectory() as folder:
+                    image = Path(folder) / "display.png"
+                    command("io", udid, "screenshot", str(image), timeout=120)
+                    run("swift", ROOT.parent / "display.swift", image, timeout=120)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                print("Display statistics unavailable", exc, flush=True)
             return
         finally:
             stop(udid)
