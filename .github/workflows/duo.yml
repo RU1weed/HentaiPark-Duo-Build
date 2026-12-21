@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [device, simulator]
+        target: ${{ fromJSON(github.event_name == 'push' && contains(github.event.head_commit.message, '[simulator only]') && '["simulator"]' || '["device","simulator"]') }}
     runs-on: xcode-27
     timeout-minutes: 55
     env:

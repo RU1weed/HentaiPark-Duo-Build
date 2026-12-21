@@ -106,28 +106,70 @@ def simulator():
     app = derived / "Build/Products/Debug-iphonesimulator/HentaiPark.app"
     validate(app, "iphonesimulator")
     sim = ["xcrun", "simctl"]
+    # Simulator services can keep inherited pipes open. Use a file and
+    # bound each simctl invocation, including installation and launch.
+    def command(*args, timeout=90, strict=True):
+        with tempfile.TemporaryFile() as log:
+            print("simctl", args[0], flush=True)
+            result = subprocess.run([*sim, *args], stdout=log, stderr=subprocess.STDOUT,
+                                    timeout=timeout)
+            log.seek(0)
+            text = log.read().decode("utf8", errors="replace").strip()
+        if text:
+            print(text[-600:], flush=True)
+        if strict:
+            result.check_returncode()
+        return result.returncode, text
+
+    def stop(udid):
+        try:
+            command("shutdown", udid, timeout=60, strict=False)
+        except subprocess.TimeoutExpired:
+            print("Simulator shutdown timed out", flush=True)
+
     devices = json.loads(output(*sim, "list", "devices", "available", "--json"))["devices"]
-    choices = [(runtime, d["udid"]) for runtime, rows in devices.items() for d in rows
-               if "iOS-27-" in runtime and "iPhone Duo" in d["name"]]
-    if choices:
-        runtime, udid = max(choices, key=lambda x: ("iOS-27-2" in x[0], x[0]))
-    else:
+    choices = sorted(((runtime, d["udid"]) for runtime, rows in devices.items() for d in rows
+                      if "iOS-27-" in runtime and "iPhone Duo" in d["name"]), reverse=True)
+    if not choices:
         types = json.loads(output(*sim, "list", "devicetypes", "--json"))["devicetypes"]
         kind = next(d["identifier"] for d in types if d["name"] == "iPhone Duo")
         runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
-        udid = output(*sim, "create", "Duo startup check", kind, runtime)
-    print("iPhone Duo", runtime, udid, flush=True)
-    try:
-        run(*sim, "bootstatus", udid, "-b", timeout=300)
-        run(*sim, "install", udid, app)
-        for attempt in (1, 2):
-            pid = int(output(*sim, "launch", udid, BUNDLE).split()[-1])
-            time.sleep(16)
-            run("kill", "-0", str(pid))
-            print(f"iPhone Duo launch {attempt} OK, pid {pid}", flush=True)
-            run(*sim, "terminate", udid, BUNDLE)
-    finally:
-        subprocess.run([*sim, "shutdown", udid], timeout=90)
+        choices.append((runtime, output(*sim, "create", "Duo startup check", kind, runtime)))
+    for runtime, udid in choices[:2]:
+        print("iPhone Duo", runtime, udid, flush=True)
+        try:
+            for boot in (1, 2):
+                try:
+                    code, status = command("bootstatus", udid, "-b", timeout=270, strict=False)
+                    if code or "Data Migration Failed" in status:
+                        if boot == 1:
+                            print("First boot incomplete. Restarting the same simulator.", flush=True)
+                            stop(udid)
+                            continue
+                        print("Checking simulator readiness through install.", flush=True)
+                    command("install", udid, str(app), timeout=100)
+                    command("get_app_container", udid, BUNDLE, "app", timeout=30)
+                    break
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    print("Simulator not ready", exc, flush=True)
+                    stop(udid)
+            else:
+                continue
+            for attempt in (1, 2):
+                _, answer = command("launch", udid, BUNDLE, timeout=90)
+                found = re.search(re.escape(BUNDLE) + r":\s+(\d+)", answer)
+                check(found, "Launch did not return an app PID")
+                pid = int(found[1])
+                time.sleep(16)
+                run("kill", "-0", str(pid))
+                process = output("ps", "-p", str(pid), "-o", "comm=")
+                check("HentaiPark" in process, "Expected HentaiPark process")
+                print(f"iPhone Duo launch {attempt} OK, pid {pid}", flush=True)
+                command("terminate", udid, BUNDLE, timeout=40)
+            return
+        finally:
+            stop(udid)
+    raise RuntimeError("No iPhone Duo simulator completed installation")
 
 
 if __name__ == "__main__":
