@@ -40,6 +40,25 @@ def target_script(source, sim):
     return source[:start] + source[stop:]
 
 
+def adapt_webkit():
+    # Select WKWebView's async result overload. The callback overload with
+    # an omitted handler returns Void under this SDK. Leave callbacks alone.
+    paths = {
+        "clients/apple/App/SiteConfirmation.swift": 2,
+        "clients/apple/Sources/ParkCore/AppleSourceBrowser.swift": 1,
+    }
+    for name, expected in paths.items():
+        path = ROOT / name
+        data = path.read_text(encoding="utf8")
+        updated, count = re.subn(
+            r'(await view\.evaluateJavaScript\((?:script|"navigator\.userAgent"), in: nil, )in: \.defaultClient\)',
+            r'\1contentWorld: .defaultClient)', data)
+        check(count == expected, f"Unrecognized WebKit calls in {name}")
+        path.write_text(updated, encoding="utf8")
+    run("git", "diff", "--check")
+    run("git", "diff", "-U0", "--", *paths)
+
+
 def prepare(sim):
     path = ROOT / "tools/build_apple_core.py"
     code = target_script(path.read_text(encoding="utf8"), sim)
@@ -84,7 +103,7 @@ def device():
     source, = (ROOT / "test/distribution").glob("*.ipa")
     dest = ROOT.parent / "dist"
     dest.mkdir(exist_ok=True)
-    ipa = dest / "HentaiPark-0.17.5-96-Duo-iOS27.2-arm64-unsigned.ipa"
+    ipa = dest / "HentaiPark-0.17.5-96-Duo-iOS27.2-r2-arm64-unsigned.ipa"
     with ZipFile(source) as archive:
         check(archive.testzip() is None, "Archive CRC error")
         check(len(archive.namelist()) == len(set(archive.namelist())), "Duplicate archive members")
@@ -147,7 +166,7 @@ def simulator():
                             stop(udid)
                             continue
                         print("Checking simulator readiness through install.", flush=True)
-                    command("install", udid, str(app), timeout=100)
+                    command("install", udid, str(app), timeout=230)
                     command("get_app_container", udid, BUNDLE, "app", timeout=30)
                     break
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
@@ -156,7 +175,7 @@ def simulator():
             else:
                 continue
             for attempt in (1, 2):
-                _, answer = command("launch", udid, BUNDLE, timeout=90)
+                _, answer = command("launch", udid, BUNDLE, timeout=240)
                 found = re.search(re.escape(BUNDLE) + r":\s+(\d+)", answer)
                 check(found, "Launch did not return an app PID")
                 pid = int(found[1])
@@ -176,5 +195,6 @@ if __name__ == "__main__":
     check(output("git", "rev-parse", "HEAD") == PIN, "Unexpected upstream revision")
     check(sys.argv[1] in ("device", "simulator"), "Invalid target")
     is_sim = sys.argv[1] == "simulator"
+    adapt_webkit()
     prepare(is_sim)
     simulator() if is_sim else device()
